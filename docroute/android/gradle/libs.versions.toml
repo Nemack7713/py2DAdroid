@@ -4,7 +4,7 @@
 agp = "9.2.1"            # 9.2.x supports up to API 37.0; AGP 9 has built-in Kotlin (no kotlin-android plugin)
 kotlin = "2.3.10"        # the KGP version AGP 9.2 depends on; compose + serialization plugins must match
 chaquopy = "17.2.0"      # 17.0+ supports AGP 9.0-9.4 and 16 KB page devices; Python 3.13 recommended for 16 KB
-composeBom = "2026.08.00" # Compose 1.12; the 2026.11 BOM needs compileSdk 37.1, which AGP 9.2 does not support
+composeBom = "2026.04.01" # Compose 1.12; the 2026.11 BOM needs compileSdk 37.1, which AGP 9.2 does not support
 activityCompose = "1.11.0"   # UNVERIFIED pin: bump to latest stable
 lifecycle = "2.10.0"         # UNVERIFIED pin
 workManager = "2.11.0"       # UNVERIFIED pin
