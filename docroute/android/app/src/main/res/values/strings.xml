@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">DocRoute</string>
+    <string name="notif_channel_gateway">Gateway</string>
+    <string name="notif_channel_download">Model download</string>
+</resources>

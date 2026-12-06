@@ -1,0 +1,129 @@
+{
+  "_note": "Shared test vectors: Python (tests/test_catalog.py) and Kotlin (ModelPlanTest) must both agree with these.",
+  "model": {
+    "params_b": 35,
+    "bits_per_weight": 4.5,
+    "size_bytes": 20000000000,
+    "url": "https://example.invalid/m.gguf",
+    "sha256": "ab"
+  },
+  "cases": [
+    {
+      "name": "plenty",
+      "ram_gb": 32,
+      "free_bytes": 100000000000,
+      "partial_bytes": 0,
+      "verdict": "ok"
+    },
+    {
+      "name": "small phone",
+      "ram_gb": 12,
+      "free_bytes": 100000000000,
+      "partial_bytes": 0,
+      "verdict": "too_little_ram"
+    },
+    {
+      "name": "no space",
+      "ram_gb": 32,
+      "free_bytes": 5000000000,
+      "partial_bytes": 0,
+      "verdict": "no_space"
+    },
+    {
+      "name": "resume fits",
+      "ram_gb": 32,
+      "free_bytes": 5000000000,
+      "partial_bytes": 16000000000,
+      "verdict": "ok"
+    },
+    {
+      "name": "ram wins",
+      "ram_gb": 8,
+      "free_bytes": 1000,
+      "partial_bytes": 0,
+      "verdict": "too_little_ram"
+    }
+  ],
+  "unpinned": {
+    "url": "REPLACE_GGUF_URL",
+    "sha256": "REPLACE_SHA256",
+    "verdict": "unpinned"
+  },
+  "best_fit": {
+    "models": [
+      {
+        "id": "big",
+        "params_b": 9,
+        "bits_per_weight": 4.9,
+        "size_bytes": 5560000000,
+        "url": "u",
+        "sha256": "ab",
+        "auto": true
+      },
+      {
+        "id": "mid",
+        "params_b": 4,
+        "bits_per_weight": 5.5,
+        "size_bytes": 2740000000,
+        "url": "u",
+        "sha256": "ab",
+        "auto": true
+      },
+      {
+        "id": "small",
+        "params_b": 0.8,
+        "bits_per_weight": 5.3,
+        "size_bytes": 530000000,
+        "url": "u",
+        "sha256": "ab",
+        "auto": true
+      },
+      {
+        "id": "huge",
+        "params_b": 35,
+        "bits_per_weight": 4.5,
+        "size_bytes": 20000000000,
+        "url": "u",
+        "sha256": "ab",
+        "auto": false
+      }
+    ],
+    "cases": [
+      {
+        "name": "12GB phone",
+        "ram_gb": 11.2,
+        "free_bytes": 50000000000,
+        "id": "big",
+        "verdict": "ok"
+      },
+      {
+        "name": "8GB phone",
+        "ram_gb": 7.4,
+        "free_bytes": 50000000000,
+        "id": "mid",
+        "verdict": "ok"
+      },
+      {
+        "name": "4GB phone",
+        "ram_gb": 3.7,
+        "free_bytes": 50000000000,
+        "id": "small",
+        "verdict": "too_little_ram"
+      },
+      {
+        "name": "8GB phone, full storage",
+        "ram_gb": 7.4,
+        "free_bytes": 1000000000,
+        "id": "small",
+        "verdict": "ok"
+      },
+      {
+        "name": "3GB phone",
+        "ram_gb": 2.8,
+        "free_bytes": 50000000000,
+        "id": "small",
+        "verdict": "too_little_ram"
+      }
+    ]
+  }
+}

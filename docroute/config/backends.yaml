@@ -1,0 +1,24 @@
+# Default config: everything is simulated, so the whole stack runs on a laptop or phone.
+# One model (Qwen4-35B-A3B) with 2 local replicas + cloud fallback, plus a dedicated docs pool.
+# For real backends on Android see backends.android.yaml and docs/ANDROID.md.
+docs_model: docs          # dedicated pool: the big shared docs prefix must not evict chat caches
+docs_dir: docs-site
+warm_docs: true
+
+models:
+  qwen4-35b-a3b:
+    groups:
+      - name: local          # priority 1
+        kind: mock
+        replicas: 2
+        policy: prefix_aware
+      - name: cloud          # priority 2: used when "local" is evicted or has no ready replicas
+        kind: mock
+        replicas: 1
+        rewrite_model: cloud/example-model
+  docs:                    # same model as qwen4-35b-a3b, separate replicas, so docs and chat never share a KV cache
+    groups:
+      - name: local
+        kind: mock
+        replicas: 2
+        policy: prefix_aware

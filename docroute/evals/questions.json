@@ -1,0 +1,14 @@
+[
+  {"q": "How long is a failing backend group skipped after an error?", "expect_any": ["15 seconds"]},
+  {"q": "What are the scorer weights for queue, kv and prefix?", "expect_any": ["prefix 3"]},
+  {"q": "Which response header tells me which group answered my request?", "expect_any": ["x-docroute-group"]},
+  {"q": "How do I get an API key?", "expect_any": ["DOCROUTE_API_KEYS"]},
+  {"q": "What happens when I hit a rate limit?", "expect_any": ["Retry-After"]},
+  {"q": "Is streaming supported?", "expect_any": ["not supported", "Non-streaming"]},
+  {"q": "How many requests per minute can I send to the ask endpoint?", "expect_any": ["20"]},
+  {"q": "Why is the prefix match zero after a gateway restart?", "expect_any": ["restart"]},
+  {"q": "What is the maximum eviction backoff window?", "expect_any": ["120"]},
+  {"q": "Is the models endpoint paginated?", "expect_any": ["No DocRoute endpoint is paginated", "not paginated"]},
+  {"q": "Which error code means every backend group is evicted?", "expect_any": ["no_capacity"]},
+  {"q": "What should I put at the start of a prompt so it caches well?", "expect_any": ["stable content first"]}
+]

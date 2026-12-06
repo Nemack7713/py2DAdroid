@@ -1,0 +1,26 @@
+# DocRoute on an Android 15 phone (Termux) in front of Qwen4-35B-A3B.
+# Replace every REPLACE_* value. The gateway refuses to start while any remain.
+#
+# Run:  DOCROUTE_CONFIG=config/backends.android.yaml OPENROUTER_API_KEY=... python -m docroute serve
+# Setup notes and open questions: docs/ANDROID.md
+
+docs_model: qwen4-35b-a3b   # docs share the model's server: a second 35B server would double memory
+docs_max_tokens: 1024       # the model thinks by default; thinking tokens count against this budget
+docs_dir: docs-site
+warm_docs: false            # warm-up would push ~10k tokens of docs through the model at start-up
+
+models:
+  qwen4-35b-a3b:
+    groups:
+      - name: local          # priority 1: llama.cpp llama-server serving Qwen4-35B-A3B
+        kind: openai
+        policy: prefix_aware
+        endpoints:
+          - http://REPLACE_HOST:8081/v1   # a PC/server on your LAN, or 127.0.0.1 if the phone itself runs the model
+        extra_body: {}                    # backend-specific reasoning control, if you want one; see docs/ANDROID.md
+      - name: openrouter     # priority 2: used when local is down or answers 429/502/503/504
+        kind: openai
+        endpoints:
+          - https://openrouter.ai/api/v1
+        api_key_env: OPENROUTER_API_KEY   # read from the environment, never from this file
+        rewrite_model: REPLACE_OPENROUTER_SLUG   # copy the exact id from the Qwen4-35B-A3B page on openrouter.ai

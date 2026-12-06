@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "_note": "Ordered best to smallest. The app picks the first entry whose RAM/storage check passes (entries with auto=false are never auto-picked). Entries stay locked until url, filename, sha256 AND size_bytes are real: run scripts/pin_model.py <id> with internet. Only the 4B URL was seen on a real Hugging Face page; the 9B/2B/0.8B URLs follow the same naming pattern and are UNVERIFIED - pin_model.py fails if one does not exist.",
+  "models": [
+    {
+      "id": "qwen3.5-9b-q4km",
+      "display": "Qwen3.5-9B (Q4_K_M)",
+      "served_as": "qwen3.5-9b",
+      "params_b": 9,
+      "bits_per_weight": 4.9,
+      "url": "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q4_K_M.gguf",
+      "filename": "Qwen3.5-9B-Q4_K_M.gguf",
+      "size_bytes": 0,
+      "sha256": "REPLACE_SHA256",
+      "auto": true
+    },
+    {
+      "id": "qwen3.5-4b-q4km",
+      "display": "Qwen3.5-4B (Q4_K_M, Unsloth)",
+      "served_as": "qwen3.5-4b",
+      "params_b": 4,
+      "bits_per_weight": 5.5,
+      "url": "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf",
+      "filename": "Qwen3.5-4B-Q4_K_M.gguf",
+      "size_bytes": 0,
+      "sha256": "REPLACE_SHA256",
+      "auto": true
+    },
+    {
+      "id": "qwen3.5-2b-q4km",
+      "display": "Qwen3.5-2B (Q4_K_M)",
+      "served_as": "qwen3.5-2b",
+      "params_b": 2,
+      "bits_per_weight": 5.1,
+      "url": "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf",
+      "filename": "Qwen3.5-2B-Q4_K_M.gguf",
+      "size_bytes": 0,
+      "sha256": "REPLACE_SHA256",
+      "auto": true
+    },
+    {
+      "id": "qwen3.5-0.8b-q4km",
+      "display": "Qwen3.5-0.8B (Q4_K_M)",
+      "served_as": "qwen3.5-0.8b",
+      "params_b": 0.8,
+      "bits_per_weight": 5.3,
+      "url": "https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q4_K_M.gguf",
+      "filename": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "size_bytes": 0,
+      "sha256": "REPLACE_SHA256",
+      "auto": true
+    },
+    {
+      "id": "qwen4-35b-a3b-q4",
+      "display": "Qwen4-35B-A3B (4-bit GGUF) - needs a LAN host, not a phone",
+      "served_as": "qwen4-35b-a3b",
+      "params_b": 35,
+      "bits_per_weight": 4.5,
+      "url": "REPLACE_GGUF_URL",
+      "filename": "REPLACE_FILENAME.gguf",
+      "size_bytes": 0,
+      "sha256": "REPLACE_SHA256",
+      "auto": false
+    }
+  ]
+}

@@ -1,0 +1,83 @@
+# NOT VALIDATED against a cluster. A starting point: 2 vLLM replicas for one model behind one DocRoute gateway.
+# Replace image tags, model, GPU resources and secrets for your environment.
+#
+# Run ONE gateway replica per model pool: the prefix index lives in gateway memory.
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: docroute-config}
+data:
+  backends.yaml: |
+    docs_model: qwen4-35b-a3b   # TIP: point this at a separate model name backed by its own replicas (see config/backends.yaml)
+    docs_dir: /app/docs-site          # absolute: the config is mounted outside /app
+    warm_docs: true
+    models:
+      qwen4-35b-a3b:
+        groups:
+          - name: local
+            kind: openai
+            policy: prefix_aware
+            endpoints:
+              - http://vllm-qwen-0.vllm-qwen:8000/v1
+              - http://vllm-qwen-1.vllm-qwen:8000/v1
+          - name: openrouter
+            kind: openai
+            endpoints: [https://openrouter.ai/api/v1]
+            api_key_env: OPENROUTER_API_KEY
+            rewrite_model: REPLACE_OPENROUTER_SLUG   # gateway refuses to start until replaced
+---
+apiVersion: v1
+kind: Service
+metadata: {name: vllm-qwen}
+spec:
+  clusterIP: None            # headless: stable per-replica DNS for the router's affinity
+  selector: {app: vllm-qwen}
+  ports: [{port: 8000}]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: vllm-qwen}
+spec:
+  serviceName: vllm-qwen
+  replicas: 2
+  selector: {matchLabels: {app: vllm-qwen}}
+  template:
+    metadata: {labels: {app: vllm-qwen}}
+    spec:
+      containers:
+        - name: vllm
+          image: vllm/vllm-openai:latest
+          args: ["--model", "Qwen/Qwen4-35B-A3B-FP8", "--served-model-name", "qwen4-35b-a3b",
+                 "--enable-prefix-caching"]   # UNVERIFIED: flags/GPU count for this hybrid MoE; check the model card and vLLM docs
+          ports: [{containerPort: 8000}]
+          resources: {limits: {nvidia.com/gpu: 1}}
+          readinessProbe: {httpGet: {path: /health, port: 8000}, periodSeconds: 10}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: docroute}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: docroute}}
+  template:
+    metadata: {labels: {app: docroute}}
+    spec:
+      containers:
+        - name: gateway
+          image: docroute:0.1.0              # build with deploy/Dockerfile
+          env:
+            - {name: DOCROUTE_CONFIG, value: /etc/docroute/backends.yaml}
+            - name: DOCROUTE_API_KEYS
+              valueFrom: {secretKeyRef: {name: docroute-secrets, key: api-keys}}
+            - name: OPENROUTER_API_KEY
+              valueFrom: {secretKeyRef: {name: docroute-secrets, key: openrouter-key}}
+          ports: [{containerPort: 8080}]
+          volumeMounts: [{name: cfg, mountPath: /etc/docroute}]
+          readinessProbe: {httpGet: {path: /healthz, port: 8080}}
+      volumes: [{name: cfg, configMap: {name: docroute-config}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: docroute}
+spec:
+  selector: {app: docroute}
+  ports: [{port: 80, targetPort: 8080}]

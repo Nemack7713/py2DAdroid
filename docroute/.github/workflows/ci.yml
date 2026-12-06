@@ -1,0 +1,27 @@
+# Not run yet (written without a runner available).
+name: ci
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13"}
+      - run: pip install starlette uvicorn pyyaml pytest
+      - run: PYTHONPATH=src python -m pytest -q          # includes contract tests for every documented example
+      - run: PYTHONPATH=src python -m docroute docs check  # fails if docs-site drifted from the code
+      - run: PYTHONPATH=src python -m docroute eval        # docs QA through the gateway
+  android:
+    # Not run yet. The Kotlin app has never been compiled; this job is how you find out.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: "17"}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13"}
+      - uses: gradle/actions/setup-gradle@v4
+      - run: pip install starlette uvicorn pyyaml
+      - run: PYTHONPATH=src python -m docroute docs build
+      - run: cd android && ./gradlew :app:testDebugUnitTest :app:assembleDebug

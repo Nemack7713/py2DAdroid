@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Cleartext only to this device's own loopback, where the gateway and llama-server listen.
+     Everything else (Hugging Face, OpenRouter, the Obsidian plugin's HTTPS port) must be TLS.
+     A LAN llama-server over plain http:// is a deliberate opt-in: add its address here. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+    </domain-config>
+</network-security-config>

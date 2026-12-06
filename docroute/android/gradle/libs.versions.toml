@@ -1,0 +1,41 @@
+# Versions checked against vendor pages on 2026-12-05 (see docs/ANDROID_APP.md "Version pins").
+# NOT compiled in the authoring environment: run ./gradlew :app:assembleDebug to confirm on your machine.
+[versions]
+agp = "9.2.1"            # 9.2.x supports up to API 37.0; AGP 9 has built-in Kotlin (no kotlin-android plugin)
+kotlin = "2.3.10"        # the KGP version AGP 9.2 depends on; compose + serialization plugins must match
+chaquopy = "17.2.0"      # 17.0+ supports AGP 9.0-9.4 and 16 KB page devices; Python 3.13 recommended for 16 KB
+composeBom = "2026.08.00" # Compose 1.12; the 2026.11 BOM needs compileSdk 37.1, which AGP 9.2 does not support
+activityCompose = "1.11.0"   # UNVERIFIED pin: bump to latest stable
+lifecycle = "2.10.0"         # UNVERIFIED pin
+workManager = "2.11.0"       # UNVERIFIED pin
+datastore = "1.2.0"          # UNVERIFIED pin
+okhttp = "5.1.0"             # UNVERIFIED pin
+serialization = "1.9.0"      # UNVERIFIED pin
+coroutines = "1.10.2"        # UNVERIFIED pin
+documentfile = "1.1.0"       # UNVERIFIED pin
+junit = "4.13.2"
+
+[libraries]
+compose-bom = { module = "androidx.compose:compose-bom", version.ref = "composeBom" }
+compose-ui = { module = "androidx.compose.ui:ui" }
+compose-material3 = { module = "androidx.compose.material3:material3" }
+compose-tooling-preview = { module = "androidx.compose.ui:ui-tooling-preview" }
+compose-tooling = { module = "androidx.compose.ui:ui-tooling" }
+activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activityCompose" }
+lifecycle-runtime-compose = { module = "androidx.lifecycle:lifecycle-runtime-compose", version.ref = "lifecycle" }
+lifecycle-viewmodel-compose = { module = "androidx.lifecycle:lifecycle-viewmodel-compose", version.ref = "lifecycle" }
+work-runtime = { module = "androidx.work:work-runtime-ktx", version.ref = "workManager" }
+datastore = { module = "androidx.datastore:datastore-preferences", version.ref = "datastore" }
+documentfile = { module = "androidx.documentfile:documentfile", version.ref = "documentfile" }
+okhttp = { module = "com.squareup.okhttp3:okhttp", version.ref = "okhttp" }
+okhttp-mockwebserver = { module = "com.squareup.okhttp3:mockwebserver", version.ref = "okhttp" }
+serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serialization" }
+coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
+coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutines" }
+junit = { module = "junit:junit", version.ref = "junit" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
+kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
+chaquopy = { id = "com.chaquo.python", version.ref = "chaquopy" }

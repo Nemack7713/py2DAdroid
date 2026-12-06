@@ -1,0 +1,13 @@
+[project]
+name = "docroute"
+version = "0.1.0"
+description = "A self-documenting, prefix-cache-aware LLM gateway: the router and its docs keep each other honest."
+requires-python = ">=3.11"
+dependencies = ["starlette>=0.37", "uvicorn>=0.30", "pyyaml>=6.0"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

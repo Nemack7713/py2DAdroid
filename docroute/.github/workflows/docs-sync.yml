@@ -1,0 +1,26 @@
+# Not run yet. Regenerates docs when the API changes and opens a PR for HUMAN review
+# (generated docs are drafts; a person approves them before merge).
+name: docs-sync
+on:
+  push:
+    branches: [main]
+    paths: ["src/docroute/spec.py", "src/docroute/defaults.py", "src/docroute/docgen/**"]
+permissions: {contents: write, pull-requests: write}
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13"}
+      - run: pip install starlette uvicorn pyyaml
+      - run: PYTHONPATH=src python -m docroute docs build
+      - name: Open a PR if docs changed
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          git diff --quiet docs-site && exit 0
+          git config user.name "docs-sync" && git config user.email "docs-sync@users.noreply.github.com"
+          git checkout -b docs-sync/${{ github.sha }}
+          git add docs-site && git commit -m "docs: regenerate from API registry"
+          git push -u origin HEAD
+          gh pr create --title "docs: regenerate from API registry" --body "Generated from spec.py. Please review the diff." --base main

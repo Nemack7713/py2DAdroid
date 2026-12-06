@@ -1,0 +1,36 @@
+# DocRoute
+
+> Prefix-cache-aware LLM gateway whose documentation is generated from the same registry that defines its API.
+
+## Guides
+
+- [Introduction](index.md): What DocRoute is, how routing and fallback work, who should read what.
+- [Quickstart](quickstart.md): Run the gateway and send your first request.
+- [Prefix-cache routing](guides/prefix-cache-routing.md): How replicas are scored and how to write cache-friendly prompts.
+- [Fallback](guides/fallback.md): Priority groups, eviction window and retry behaviour.
+- [Ask the docs](guides/ask-the-docs.md): Docs-grounded Q&A that reuses a shared cached prefix.
+- [Keeping docs accurate](guides/keeping-docs-accurate.md): Generate, drift-check and review the docs.
+
+## API reference
+
+- [API reference introduction](reference/introduction.md): Base URL, content type, response codes.
+- [Authentication](reference/authentication.md): Bearer keys and which endpoints need them.
+- [Errors](reference/errors.md): Every error code, its cause and fix.
+- [Rate limits](reference/rate-limits.md): Per-endpoint limits and 429 handling.
+- [Pagination](reference/pagination.md): No endpoint is paginated.
+
+## Endpoints
+
+- [POST /v1/chat/completions](reference/endpoints/chat_completions.md): Create a chat completion
+- [GET /v1/models](reference/endpoints/list_models.md): List models
+- [POST /v1/docs/ask](reference/endpoints/docs_ask.md): Ask the documentation
+- [POST /v1/routing/explain](reference/endpoints/explain_routing.md): Explain a routing decision
+- [GET /llms.txt](reference/endpoints/docs_llms.md): Documentation index for AI agents
+- [GET /llms-full.txt](reference/endpoints/docs_llms_full.md): Full documentation as one file
+- [GET /openapi.json](reference/endpoints/openapi.md): OpenAPI document
+- [GET /healthz](reference/endpoints/health.md): Health and replica readiness
+- [GET /metrics](reference/endpoints/metrics.md): Prometheus metrics
+
+## Machine-readable
+
+- [OpenAPI](openapi.json): OpenAPI 3.1 description generated from the endpoint registry.

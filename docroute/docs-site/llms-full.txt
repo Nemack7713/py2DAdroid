@@ -1,0 +1,1132 @@
+# DocRoute documentation (full text)
+
+> Prefix-cache-aware LLM gateway whose documentation is generated from the same registry that defines its API.
+
+<!-- page: index.md -->
+# DocRoute
+
+DocRoute is an OpenAI-compatible LLM gateway that sends each request to the replica most likely to already hold its prompt prefix in KV cache, falls back to a cloud API when local capacity is gone, and generates this documentation from the code that defines its API.
+
+## The problem it solves
+
+- A round-robin load balancer ignores which replica already processed a conversation, so every turn recomputes the prompt prefill and time to first token suffers.
+- Hand-written API docs drift from the API they describe.
+
+## How it works
+
+1. You call one endpoint, `POST /v1/chat/completions`, and choose the backend with the `model` field in the body.
+2. Inside a backend group the router scores each replica from 0 to 1 on three scorers and adds the weighted scores: queue depth (weight 2), free KV cache (weight 2), prompt-prefix match (weight 3). The highest total wins.
+3. If a group fails with a retryable error, it is skipped for 15 seconds and the request is replayed on the next group.
+4. The documentation you are reading is built from the endpoint registry, and its full text is the shared prefix of every `POST /v1/docs/ask` request, so asking the docs is itself a prefix-cache workload.
+
+## Who this is for
+
+- **Application developers** calling an OpenAI-style API: start with the [Quickstart](quickstart.md).
+- **Platform operators** running replicas: read [Prefix-cache routing](guides/prefix-cache-routing.md) and [Fallback](guides/fallback.md).
+- **Documentation maintainers**: read [Keeping docs accurate](guides/keeping-docs-accurate.md).
+
+## Next steps
+
+Run the [Quickstart](quickstart.md), then browse the API reference starting at [Introduction](reference/introduction.md).
+
+<!-- page: quickstart.md -->
+# Quickstart
+
+Send your first request and see which replica served it, in about two minutes.
+
+## Prerequisites
+
+- Python 3.11 or newer with `starlette`, `uvicorn` and `pyyaml` installed.
+- A checkout of the project. The default config simulates every backend, so no GPU is needed.
+
+## Steps
+
+1. Build the docs site (needed for the docs endpoints): `python -m docroute docs build`
+2. Start the gateway: `python -m docroute serve`. It listens on http://localhost:8080.
+3. List models: `curl -s http://localhost:8080/v1/models`. Copy an `id`.
+4. Send a request. Add `-i` to see the routing headers.
+
+```bash
+curl -si http://localhost:8080/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"model": "qwen4-35b-a3b", "messages": [{"role": "system", "content": "You are a concise assistant."}, {"role": "user", "content": "Say hello in five words."}], "max_tokens": 64}'
+```
+
+5. Send the same request again. `x-docroute-prefix-match` now shows a non-zero `matched/total`, because the router remembers which replica already saw that prefix.
+6. Ask the docs: `curl -s http://localhost:8080/v1/docs/ask -H "Content-Type: application/json" -d '{"question": "What does warm_docs do?"}'`
+
+## Limitations
+
+- Authentication is off unless the operator sets `DOCROUTE_API_KEYS`. See [Authentication](reference/authentication.md).
+- Streaming is not supported. Set `stream` to `false` or omit it.
+- With the default simulated backends, answers are canned. Point `DOCROUTE_CONFIG` at real endpoints for real output.
+
+## Next steps
+
+Learn why the second request matched: [Prefix-cache routing](guides/prefix-cache-routing.md).
+
+<!-- page: guides/prefix-cache-routing.md -->
+# Prefix-cache routing
+
+Requests that share a prompt prefix are sent to the replica that already holds that prefix in KV cache, unless that replica is too busy.
+
+## Prerequisites
+
+- A model group with two or more replicas. With one replica there is nothing to choose between.
+- Backends that reuse cached prompt prefixes: vLLM with `--enable-prefix-caching`, or llama.cpp `llama-server` (it keeps a prompt cache per slot; confirm for your build). Check `usage.cached_tokens` in responses to see whether your backend really reuses the prefix.
+
+## How a replica is chosen
+
+1. The prompt is rendered and split into chunks of 16 tokens. Each chunk hash includes the previous one, so a hash match implies the whole leading prefix matched.
+2. The router keeps, per replica, the set of chunk hashes it has sent there.
+3. Each scorer grades every ready replica from 0 to 1:
+   - `queue`: fewer queued requests scores higher, normalised across the group.
+   - `kv`: `1 - KV cache utilisation`.
+   - `prefix`: fraction of the prompt's chunks already on that replica.
+4. Grades are multiplied by weights (queue 2, kv 2, prefix 3) and summed. The highest total wins; ties go to the lower queue, then the first replica.
+
+## Write prompts that cache well
+
+- Put stable content first: system prompt, tool definitions, shared documents. Put the changing question last.
+- Resend the whole conversation each turn so each turn extends the previous prompt.
+- Never put timestamps or request ids at the start of a prompt.
+
+## See a decision
+
+`POST /v1/routing/explain` returns every replica's scores without sending anything or recording anything. The `x-docroute-prefix-match` header on a completion shows what the chosen replica had.
+
+## Limitations
+
+- Affinity is best effort. A busy, nearly full warm replica loses to an idle cold one, by design.
+- The prefix index lives in gateway memory and is empty after a restart. Run one gateway instance per model pool, or accept that each instance builds its own index.
+- Traffic that reaches a backend without passing through the gateway makes the index stale.
+- Token counts here are an approximation (words and punctuation), used only for chunking, never for billing.
+
+## Next steps
+
+[Fallback](fallback.md) explains what happens when a group stops answering.
+
+<!-- page: guides/fallback.md -->
+# Fallback
+
+When your local replicas cannot serve a request, DocRoute replays it on the next backend group instead of returning an error.
+
+## Prerequisites
+
+- A model with at least two groups in the config, for example `local` then `cloud`.
+- For a cloud group: an API key in the environment variable named by `api_key_env`. Keys are never read from the config file.
+
+## Steps (what happens to one request)
+
+1. The router tries the first group that is not evicted.
+2. If the group has no ready replicas, or a replica answers HTTP 429, 502, 503 or 504, or is unreachable, the group is evicted.
+3. After 200 ms the same request is replayed on the next group, with `model` rewritten to that group's `rewrite_model` if one is set.
+4. The response header `x-docroute-group` names the group that answered and `x-docroute-attempts` how many were tried.
+
+The request that discovers an outage is retried automatically, so the client sees a normal response, not a 503.
+
+## Eviction window
+
+A failing group is skipped for 15 seconds. Each consecutive failure doubles the window, up to 120 seconds. One success resets it. When the window ends the group is tried first again, so local capacity regains priority as soon as replicas are ready.
+
+If every group is evicted, the response is `503 no_capacity` with a `Retry-After` header.
+
+## Limitations
+
+- Fallback can change the model, its context window and its latency, and the cloud group has no warm cache for your prefix. Check `x-docroute-group` if that matters.
+- Non-retryable backend errors (for example HTTP 400 or 401) are not retried: they become `502 upstream_error`.
+- Fallback applies to non-streaming requests only, because streaming is not supported.
+
+## Next steps
+
+See every error in [Errors](../reference/errors.md).
+
+<!-- page: guides/ask-the-docs.md -->
+# Ask the docs
+
+`POST /v1/docs/ask` answers questions about DocRoute using this documentation as context.
+
+## Prerequisites
+
+- A built docs site (`python -m docroute docs build`) available to the gateway through `docs_dir`.
+- A model configured as `docs_model`.
+
+## Steps
+
+1. Send `{"question": "..."}` to `POST /v1/docs/ask`.
+2. Read `answer`, and `routing.prefix_match` to see how much of the prompt was already cached.
+
+## Why this is fast
+
+Every request begins with the same system message: fixed instructions followed by the complete contents of `llms-full.txt`. Only the question differs, so after the first request a replica holds almost the whole prompt in cache. At startup the gateway sends one tiny request to every ready replica of the docs model so the prefix is resident before the first real question (`warm_docs: true`).
+
+## Give the docs their own pool
+
+The docs prefix is large (about 10,000 tokens). On a replica whose cache is barely bigger than that, it pushes chat conversations out of cache. Configure `docs_model` as a separate model name backed by its own replicas, as in the default config, so docs and chat never share a KV cache.
+
+## Test the docs with realistic questions
+
+`python -m docroute eval` asks a list of real user questions through the gateway and checks each answer for the expected fact. A failing question means the docs do not state that fact clearly enough.
+
+## Reasoning models
+
+Some models think before they answer (Qwen4-35B-A3B has thinking on by default). Thinking tokens count against `max_tokens`, so a small budget can end before any answer appears. Ask requests use `docs_max_tokens` (default 1024). To control a backend's reasoning effort, add its field under that group's `extra_body` in the config; field names differ between backends, so check your backend's documentation.
+
+## Limitations
+
+- Answer quality depends on the model behind `docs_model`. With the simulated backend the answer is the best-matching documentation section, not generated text.
+- Rate limit: 20 requests per minute.
+
+## Next steps
+
+[Keeping docs accurate](keeping-docs-accurate.md).
+
+<!-- page: guides/keeping-docs-accurate.md -->
+# Keeping docs accurate
+
+The documentation is generated, so it changes when the code changes, and CI fails if the two disagree.
+
+## Prerequisites
+
+- The repository checked out with Python 3.11 or newer.
+
+## Steps
+
+1. Change the API in `src/docroute/spec.py` (endpoints, parameters, errors, rate limits) or a value in `src/docroute/defaults.py`.
+2. Run `python -m docroute docs build`. It rewrites `docs-site/`, including `openapi.json`, `llms.txt` and `llms-full.txt`.
+3. Run `python -m docroute docs check`. It fails if the committed site differs from a fresh build, if any endpoint page lacks one of the six sections, if an error code is undocumented, or if an `llms.txt` link is dead.
+4. Run the tests. Contract tests execute every documented request example against the real gateway and compare the response shape to the documented example.
+5. Open a pull request. A person reviews the generated diff before merge.
+
+## What stays hand-written
+
+The guides in this section are written by people in `docgen/generate.py`. Numbers inside them (weights, eviction window, rate limits) come from `defaults.py` and `spec.py`, so they cannot go stale.
+
+## Feed production back into the docs
+
+`python -m docroute docs build --observed-metrics http://localhost:8080/metrics` adds an "Observed in your deployment" table to [Errors](../reference/errors.md), counting which errors your gateway really returned. Use it to find the edge cases worth documenting better.
+
+## Limitations
+
+- Drift checking proves docs match the registry and the registry matches the gateway's behaviour for the documented examples. It cannot tell you the prose is clear; that still takes a reader.
+
+## Next steps
+
+Start from the [Introduction](../index.md) or the [API reference](../reference/introduction.md).
+
+<!-- page: reference/introduction.md -->
+# API reference introduction
+
+## Base URL and environments
+
+`http://localhost:8080` when run locally. There is no hosted environment: you run the gateway, so test and live differ only by the backends in your config (simulated `mock` backends for test, real endpoints for live).
+
+## Content type
+
+Requests with a body use `Content-Type: application/json`. Responses are JSON except `/llms.txt`, `/llms-full.txt` and `/metrics`, which are `text/plain`.
+
+## Streaming
+
+Streaming responses are not supported yet. Omit `stream` or set it to `false`; `stream: true` is rejected with `400 invalid_request`.
+
+## Response codes
+
+| Code | Meaning |
+|---|---|
+| 200 | Success |
+| 400 | Invalid request |
+| 401 | Unauthorized |
+| 404 | Not found |
+| 429 | Rate limited |
+| 502 | Upstream error |
+| 503 | No capacity |
+
+Every error body has the same shape: `{"error": {"code": "...", "type": "docroute_error", "message": "..."}}`. See [Errors](errors.md).
+
+## Endpoints
+
+| Method | Path | Summary |
+|---|---|---|
+| POST | [/v1/chat/completions](endpoints/chat_completions.md) | Create a chat completion |
+| GET | [/v1/models](endpoints/list_models.md) | List models |
+| POST | [/v1/docs/ask](endpoints/docs_ask.md) | Ask the documentation |
+| POST | [/v1/routing/explain](endpoints/explain_routing.md) | Explain a routing decision |
+| GET | [/llms.txt](endpoints/docs_llms.md) | Documentation index for AI agents |
+| GET | [/llms-full.txt](endpoints/docs_llms_full.md) | Full documentation as one file |
+| GET | [/openapi.json](endpoints/openapi.md) | OpenAPI document |
+| GET | [/healthz](endpoints/health.md) | Health and replica readiness |
+| GET | [/metrics](endpoints/metrics.md) | Prometheus metrics |
+
+## Next steps
+
+[Authentication](authentication.md).
+
+<!-- page: reference/authentication.md -->
+# Authentication
+
+Send an API key as a bearer token: `Authorization: Bearer <key>`.
+
+## Get a key
+
+Keys are not issued by an endpoint. The operator lists them, comma-separated, in the `DOCROUTE_API_KEYS` environment variable (or `api_keys` in the config) before starting the gateway. Ask your operator.
+
+## Steps
+
+1. Export the key: `export DOCROUTE_API_KEY=<key>`
+2. Send it on every request that needs authentication: `curl -H "Authorization: Bearer $DOCROUTE_API_KEY" ...`
+
+## Which endpoints need a key
+
+| Endpoint | Key required |
+|---|---|
+| `POST /v1/chat/completions` | yes |
+| `GET /v1/models` | yes |
+| `POST /v1/docs/ask` | yes |
+| `POST /v1/routing/explain` | yes |
+| `GET /llms.txt` | no |
+| `GET /llms-full.txt` | no |
+| `GET /openapi.json` | no |
+| `GET /healthz` | no |
+| `GET /metrics` | no |
+
+## Edge cases
+
+- If the operator sets no keys, authentication is disabled for every endpoint. Use this for local development only.
+- A missing, malformed or unknown key returns `401 unauthorized`. Authentication is checked before rate limits and before the body is read.
+- Rate limits are counted per key. With authentication disabled they are counted per client address.
+
+<!-- page: reference/errors.md -->
+# Errors
+
+Every error returns `{"error": {"code": "<code>", "type": "docroute_error", "message": "<detail>"}}`. Switch on `code`, not on `message`.
+
+| Code | HTTP status | Cause | Fix |
+|---|---|---|---|
+| `invalid_request` | 400 | The body is not valid JSON, `model` or `messages` is missing, a message role is not `system`, `user` or `assistant`, `messages` is empty, or `stream` is `true`. | Fix the request body. Streaming is not supported yet: omit `stream` or set it to `false`. |
+| `unauthorized` | 401 | The `Authorization` header is missing, is not a `Bearer` token, or the key is unknown. | Send `Authorization: Bearer <key>` with a key your operator listed in `DOCROUTE_API_KEYS`. |
+| `model_not_found` | 404 | `model` does not match any configured model. Names are case-sensitive. | Call `GET /v1/models` and copy an `id` exactly. |
+| `docs_unavailable` | 404 | The gateway has no built documentation site to serve or ground answers on. | Run `python -m docroute docs build` and restart, or point `docs_dir` at a built site. |
+| `rate_limited` | 429 | You exceeded the per-minute limit for this endpoint. | Wait for the number of seconds in the `Retry-After` header, then retry. |
+| `upstream_error` | 502 | A backend rejected the request with a non-retryable status (for example HTTP 401 because the cloud API key environment variable is not set, or HTTP 400 because the prompt exceeds that backend's context window). Retryable failures are handled by fallback instead. | Check the message for the backend's status, then fix the operator-side key or the prompt size. |
+| `no_capacity` | 503 | Every backend group for this model is evicted or has no ready replicas. | Retry after the number of seconds in `Retry-After`. Operators: check replica readiness. |
+
+## Edge cases that are not errors
+
+- **Silent fallback.** If your local group fails, the request that finds out is retried on the next group and you receive `200`. Look at the `x-docroute-group` response header. See [Fallback](../guides/fallback.md).
+- **Cold start.** After a gateway restart the prefix index is empty, so `x-docroute-prefix-match` is `0/n` until traffic repeats.
+- **Retry-After.** `429 rate_limited` and `503 no_capacity` include a `Retry-After` header in whole seconds.
+
+<!-- page: reference/rate-limits.md -->
+# Rate limits
+
+Limits are per endpoint and per client (API key, or client address when authentication is disabled), in requests per minute.
+
+| Endpoint | Limit per minute |
+|---|---|
+| `POST /v1/chat/completions` | 60 |
+| `GET /v1/models` | none |
+| `POST /v1/docs/ask` | 20 |
+| `POST /v1/routing/explain` | 30 |
+| `GET /llms.txt` | none |
+| `GET /llms-full.txt` | none |
+| `GET /openapi.json` | none |
+| `GET /healthz` | none |
+| `GET /metrics` | none |
+
+## How the limit works
+
+Each client has a token bucket per endpoint. The bucket holds as many tokens as the limit and refills continuously, so a burst up to the limit is allowed and capacity returns smoothly rather than all at once on the minute.
+
+## When you hit it
+
+The response is `429` with error code `rate_limited` and a `Retry-After` header holding the number of seconds until one request is allowed again. Wait that long, then retry. Do not retry immediately in a loop.
+
+## Limitations
+
+Operators cannot change these numbers in the config; they are defined with the API. Counters live in gateway memory and reset on restart.
+
+<!-- page: reference/pagination.md -->
+# Pagination
+
+No DocRoute endpoint is paginated. `GET /v1/models` returns every configured model in one response, and no endpoint accepts `limit`, `cursor` or `page` parameters.
+
+<!-- page: reference/endpoints/chat_completions.md -->
+# Create a chat completion
+
+`POST /v1/chat/completions`
+
+## HTTP method
+
+`POST`
+
+## Description
+
+OpenAI-compatible chat completion. The router reads `model` from the body, picks the backend group by priority, then picks a replica inside the group by queue depth, KV-cache utilisation and prompt-prefix match. The response headers say where the request went.
+
+Rate limit: 60 requests per minute. See [Rate limits](../rate-limits.md).
+
+## Headers
+
+| Header | Required | Value |
+|---|---|---|
+| `Authorization` | yes (when the operator enabled keys) | `Bearer <key>`. See [Authentication](../authentication.md). |
+| `Content-Type` | yes | `application/json` |
+
+## Parameters
+
+| Name | In | Type | Required | Description | How to get a value |
+|---|---|---|---|---|---|
+| `model` | body | string | yes | The model to run. The body field, not the URL, selects the backend pool. | Call `GET /v1/models` and use an `id` from the response. |
+| `messages` | body | array of {role, content} | yes | The conversation. Put stable content (system prompt, shared documents) FIRST and the changing part last: the router matches prompt prefixes to reuse a replica's KV cache. | Build it in your application. Resend the full history each turn so later turns share a prefix. |
+| `max_tokens` | body | integer | no | Maximum tokens to generate. Defaults to 256. | Choose any positive integer. |
+| `temperature` | body | number | no | Sampling temperature, passed through to the backend. | Choose a number from 0 to 2. |
+| `stream` | body | boolean | no | Must be `false` or omitted. Streaming is not supported yet. | Omit it. |
+
+## Request examples
+
+**curl**
+
+```bash
+curl -s -X POST http://localhost:8080/v1/chat/completions \
+  -H "Authorization: Bearer $DOCROUTE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model": "qwen4-35b-a3b", "messages": [{"role": "system", "content": "You are a concise assistant."}, {"role": "user", "content": "Say hello in five words."}], "max_tokens": 64}'
+```
+
+**Python**
+
+```python
+import os
+import requests
+
+resp = requests.post("http://localhost:8080/v1/chat/completions", headers={"Authorization": "Bearer " + os.environ["DOCROUTE_API_KEY"]}, json={'model': 'qwen4-35b-a3b',
+     'messages': [{'role': 'system',
+                   'content': 'You are a concise assistant.'},
+                  {'role': 'user',
+                   'content': 'Say hello in five words.'}],
+     'max_tokens': 64}, timeout=60)
+print(resp.status_code, resp.text)
+```
+
+**JavaScript**
+
+```javascript
+const resp = await fetch("http://localhost:8080/v1/chat/completions", { method: "POST", headers: { Authorization: `Bearer ${process.env.DOCROUTE_API_KEY}`, "Content-Type": "application/json" }, body: JSON.stringify({"model": "qwen4-35b-a3b", "messages": [{"role": "system", "content": "You are a concise assistant."}, {"role": "user", "content": "Say hello in five words."}], "max_tokens": 64}) });
+console.log(resp.status, await resp.text());
+```
+
+## Responses
+
+### Success
+
+`200`: The completion. Headers: `x-docroute-group`, `x-docroute-pod`, `x-docroute-prefix-match` (matched/total chunks), `x-docroute-attempts`.
+
+```json
+{
+  "id": "chatcmpl-0123456789ab",
+  "object": "chat.completion",
+  "model": "qwen4-35b-a3b",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "Hello there, friend, welcome!"
+      },
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 24,
+    "completion_tokens": 9,
+    "total_tokens": 33,
+    "cached_tokens": 16
+  }
+}
+```
+
+### Failure
+
+| Status | Error code | When |
+|---|---|---|
+| 400 | `invalid_request` | The body is not valid JSON, `model` or `messages` is missing, a message role is not `system`, `user` or `assistant`, `messages` is empty, or `stream` is `true`. |
+| 401 | `unauthorized` | The `Authorization` header is missing, is not a `Bearer` token, or the key is unknown. |
+| 404 | `model_not_found` | `model` does not match any configured model. |
+| 429 | `rate_limited` | You exceeded the per-minute limit for this endpoint. |
+| 502 | `upstream_error` | A backend rejected the request with a non-retryable status (for example HTTP 401 because the cloud API key environment variable is not set, or HTTP 400 because the prompt exceeds that backend's context window). |
+| 503 | `no_capacity` | Every backend group for this model is evicted or has no ready replicas. |
+
+Example (`400`):
+
+```json
+{
+  "error": {
+    "code": "invalid_request",
+    "type": "docroute_error",
+    "message": "Fix the request body. Streaming is not supported yet: omit `stream` or set it to `false`."
+  }
+}
+```
+
+## Limitations
+
+- Non-streaming only.
+- If a retryable failure forces fallback to a lower-priority group, the answer may come from a different model with a different context window and no warm cache. Check `x-docroute-group`.
+
+<!-- page: reference/endpoints/list_models.md -->
+# List models
+
+`GET /v1/models`
+
+## HTTP method
+
+`GET`
+
+## Description
+
+Lists every model name you can pass as `model`, with the backend groups behind each, in priority order.
+
+## Headers
+
+| Header | Required | Value |
+|---|---|---|
+| `Authorization` | yes (when the operator enabled keys) | `Bearer <key>`. See [Authentication](../authentication.md). |
+
+## Parameters
+
+This endpoint takes no parameters.
+
+## Request examples
+
+**curl**
+
+```bash
+curl -s http://localhost:8080/v1/models \
+  -H "Authorization: Bearer $DOCROUTE_API_KEY"
+```
+
+**Python**
+
+```python
+import os
+import requests
+
+resp = requests.get("http://localhost:8080/v1/models", headers={"Authorization": "Bearer " + os.environ["DOCROUTE_API_KEY"]}, timeout=60)
+print(resp.status_code, resp.text)
+```
+
+**JavaScript**
+
+```javascript
+const resp = await fetch("http://localhost:8080/v1/models", { method: "GET", headers: { Authorization: `Bearer ${process.env.DOCROUTE_API_KEY}` } });
+console.log(resp.status, await resp.text());
+```
+
+## Responses
+
+### Success
+
+`200`: The model list.
+
+```json
+{
+  "object": "list",
+  "data": [
+    {
+      "id": "qwen4-35b-a3b",
+      "object": "model",
+      "groups": [
+        "local",
+        "cloud"
+      ]
+    }
+  ]
+}
+```
+
+### Failure
+
+| Status | Error code | When |
+|---|---|---|
+| 401 | `unauthorized` | The `Authorization` header is missing, is not a `Bearer` token, or the key is unknown. |
+
+Example (`401`):
+
+```json
+{
+  "error": {
+    "code": "unauthorized",
+    "type": "docroute_error",
+    "message": "Send `Authorization: Bearer <key>` with a key your operator listed in `DOCROUTE_API_KEYS`."
+  }
+}
+```
+
+## Limitations
+
+- The list is not paginated; see Pagination.
+
+<!-- page: reference/endpoints/docs_ask.md -->
+# Ask the documentation
+
+`POST /v1/docs/ask`
+
+## HTTP method
+
+`POST`
+
+## Description
+
+Answers a question grounded in these docs. The full documentation is sent as a stable prefix of every prompt, so repeated questions reuse a warm KV cache on the replica that holds it.
+
+Rate limit: 20 requests per minute. See [Rate limits](../rate-limits.md).
+
+## Headers
+
+| Header | Required | Value |
+|---|---|---|
+| `Authorization` | yes (when the operator enabled keys) | `Bearer <key>`. See [Authentication](../authentication.md). |
+| `Content-Type` | yes | `application/json` |
+
+## Parameters
+
+| Name | In | Type | Required | Description | How to get a value |
+|---|---|---|---|---|---|
+| `question` | body | string | yes | Your question about DocRoute. | Type it. |
+| `model` | body | string | no | Model to answer with. Defaults to the operator's `docs_model`. | Call `GET /v1/models`. |
+
+## Request examples
+
+**curl**
+
+```bash
+curl -s -X POST http://localhost:8080/v1/docs/ask \
+  -H "Authorization: Bearer $DOCROUTE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"question": "What does warm_docs do?"}'
+```
+
+**Python**
+
+```python
+import os
+import requests
+
+resp = requests.post("http://localhost:8080/v1/docs/ask", headers={"Authorization": "Bearer " + os.environ["DOCROUTE_API_KEY"]}, json={'question': 'What does warm_docs do?'}, timeout=60)
+print(resp.status_code, resp.text)
+```
+
+**JavaScript**
+
+```javascript
+const resp = await fetch("http://localhost:8080/v1/docs/ask", { method: "POST", headers: { Authorization: `Bearer ${process.env.DOCROUTE_API_KEY}`, "Content-Type": "application/json" }, body: JSON.stringify({"question": "What does warm_docs do?"}) });
+console.log(resp.status, await resp.text());
+```
+
+## Responses
+
+### Success
+
+`200`: The answer and where it was served.
+
+```json
+{
+  "answer": "It sends one tiny request to every ready replica at startup so the docs prefix is already cached.",
+  "routing": {
+    "group": "local",
+    "pod": "local-0",
+    "prefix_match": "30/32",
+    "attempts": 1
+  },
+  "usage": {
+    "prompt_tokens": 24,
+    "completion_tokens": 9,
+    "total_tokens": 33,
+    "cached_tokens": 16
+  }
+}
+```
+
+### Failure
+
+| Status | Error code | When |
+|---|---|---|
+| 400 | `invalid_request` | The body is not valid JSON, `model` or `messages` is missing, a message role is not `system`, `user` or `assistant`, `messages` is empty, or `stream` is `true`. |
+| 401 | `unauthorized` | The `Authorization` header is missing, is not a `Bearer` token, or the key is unknown. |
+| 404 | `docs_unavailable` | The gateway has no built documentation site to serve or ground answers on. |
+| 429 | `rate_limited` | You exceeded the per-minute limit for this endpoint. |
+| 503 | `no_capacity` | Every backend group for this model is evicted or has no ready replicas. |
+
+Example (`400`):
+
+```json
+{
+  "error": {
+    "code": "invalid_request",
+    "type": "docroute_error",
+    "message": "Fix the request body. Streaming is not supported yet: omit `stream` or set it to `false`."
+  }
+}
+```
+
+## Limitations
+
+- Answers are only as good as the model behind `docs_model`. Verify anything critical against the reference pages.
+
+<!-- page: reference/endpoints/explain_routing.md -->
+# Explain a routing decision
+
+`POST /v1/routing/explain`
+
+## HTTP method
+
+`POST`
+
+## Description
+
+Scores every replica for a request exactly as `POST /v1/chat/completions` would, but sends nothing to any backend and records nothing in the prefix index.
+
+Rate limit: 30 requests per minute. See [Rate limits](../rate-limits.md).
+
+## Headers
+
+| Header | Required | Value |
+|---|---|---|
+| `Authorization` | yes (when the operator enabled keys) | `Bearer <key>`. See [Authentication](../authentication.md). |
+| `Content-Type` | yes | `application/json` |
+
+## Parameters
+
+| Name | In | Type | Required | Description | How to get a value |
+|---|---|---|---|---|---|
+| `model` | body | string | yes | The model to run. The body field, not the URL, selects the backend pool. | Call `GET /v1/models` and use an `id` from the response. |
+| `messages` | body | array of {role, content} | yes | The conversation. Put stable content (system prompt, shared documents) FIRST and the changing part last: the router matches prompt prefixes to reuse a replica's KV cache. | Build it in your application. Resend the full history each turn so later turns share a prefix. |
+
+## Request examples
+
+**curl**
+
+```bash
+curl -s -X POST http://localhost:8080/v1/routing/explain \
+  -H "Authorization: Bearer $DOCROUTE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model": "qwen4-35b-a3b", "messages": [{"role": "system", "content": "You are a concise assistant."}, {"role": "user", "content": "Say hello in five words."}]}'
+```
+
+**Python**
+
+```python
+import os
+import requests
+
+resp = requests.post("http://localhost:8080/v1/routing/explain", headers={"Authorization": "Bearer " + os.environ["DOCROUTE_API_KEY"]}, json={'model': 'qwen4-35b-a3b',
+     'messages': [{'role': 'system',
+                   'content': 'You are a concise assistant.'},
+                  {'role': 'user',
+                   'content': 'Say hello in five words.'}]}, timeout=60)
+print(resp.status_code, resp.text)
+```
+
+**JavaScript**
+
+```javascript
+const resp = await fetch("http://localhost:8080/v1/routing/explain", { method: "POST", headers: { Authorization: `Bearer ${process.env.DOCROUTE_API_KEY}`, "Content-Type": "application/json" }, body: JSON.stringify({"model": "qwen4-35b-a3b", "messages": [{"role": "system", "content": "You are a concise assistant."}, {"role": "user", "content": "Say hello in five words."}]}) });
+console.log(resp.status, await resp.text());
+```
+
+## Responses
+
+### Success
+
+`200`: Per-group, per-replica scores.
+
+```json
+{
+  "model": "qwen4-35b-a3b",
+  "prompt_chunks": 2,
+  "groups": [
+    {
+      "name": "local",
+      "evicted": false,
+      "chosen": "local-0",
+      "pods": [
+        {
+          "id": "local-0",
+          "queue_depth": 0,
+          "kv_util": 0.0,
+          "prefix_match_chunks": 0,
+          "score": 4.0
+        }
+      ]
+    }
+  ]
+}
+```
+
+### Failure
+
+| Status | Error code | When |
+|---|---|---|
+| 400 | `invalid_request` | The body is not valid JSON, `model` or `messages` is missing, a message role is not `system`, `user` or `assistant`, `messages` is empty, or `stream` is `true`. |
+| 401 | `unauthorized` | The `Authorization` header is missing, is not a `Bearer` token, or the key is unknown. |
+| 404 | `model_not_found` | `model` does not match any configured model. |
+| 429 | `rate_limited` | You exceeded the per-minute limit for this endpoint. |
+
+Example (`400`):
+
+```json
+{
+  "error": {
+    "code": "invalid_request",
+    "type": "docroute_error",
+    "message": "Fix the request body. Streaming is not supported yet: omit `stream` or set it to `false`."
+  }
+}
+```
+
+<!-- page: reference/endpoints/docs_llms.md -->
+# Documentation index for AI agents
+
+`GET /llms.txt`
+
+## HTTP method
+
+`GET`
+
+## Description
+
+A short markdown index of every documentation page, following the llms.txt convention.
+
+## Headers
+
+No request headers are required.
+
+## Parameters
+
+This endpoint takes no parameters.
+
+## Request examples
+
+**curl**
+
+```bash
+curl -s http://localhost:8080/llms.txt
+```
+
+**Python**
+
+```python
+import requests
+
+resp = requests.get("http://localhost:8080/llms.txt", timeout=60)
+print(resp.status_code, resp.text)
+```
+
+**JavaScript**
+
+```javascript
+const resp = await fetch("http://localhost:8080/llms.txt", { method: "GET" });
+console.log(resp.status, await resp.text());
+```
+
+## Responses
+
+### Success
+
+`200`: Markdown index.
+
+```text
+# DocRoute
+> ...
+```
+
+### Failure
+
+| Status | Error code | When |
+|---|---|---|
+| 404 | `docs_unavailable` | The gateway has no built documentation site to serve or ground answers on. |
+
+Example (`404`):
+
+```json
+{
+  "error": {
+    "code": "docs_unavailable",
+    "type": "docroute_error",
+    "message": "Run `python -m docroute docs build` and restart, or point `docs_dir` at a built site."
+  }
+}
+```
+
+<!-- page: reference/endpoints/docs_llms_full.md -->
+# Full documentation as one file
+
+`GET /llms-full.txt`
+
+## HTTP method
+
+`GET`
+
+## Description
+
+Every documentation page concatenated in a stable order. This exact text is the shared prefix used by `POST /v1/docs/ask`.
+
+## Headers
+
+No request headers are required.
+
+## Parameters
+
+This endpoint takes no parameters.
+
+## Request examples
+
+**curl**
+
+```bash
+curl -s http://localhost:8080/llms-full.txt
+```
+
+**Python**
+
+```python
+import requests
+
+resp = requests.get("http://localhost:8080/llms-full.txt", timeout=60)
+print(resp.status_code, resp.text)
+```
+
+**JavaScript**
+
+```javascript
+const resp = await fetch("http://localhost:8080/llms-full.txt", { method: "GET" });
+console.log(resp.status, await resp.text());
+```
+
+## Responses
+
+### Success
+
+`200`: Markdown text.
+
+```text
+# DocRoute documentation (full text)
+> ...
+```
+
+### Failure
+
+| Status | Error code | When |
+|---|---|---|
+| 404 | `docs_unavailable` | The gateway has no built documentation site to serve or ground answers on. |
+
+Example (`404`):
+
+```json
+{
+  "error": {
+    "code": "docs_unavailable",
+    "type": "docroute_error",
+    "message": "Run `python -m docroute docs build` and restart, or point `docs_dir` at a built site."
+  }
+}
+```
+
+<!-- page: reference/endpoints/openapi.md -->
+# OpenAPI document
+
+`GET /openapi.json`
+
+## HTTP method
+
+`GET`
+
+## Description
+
+The machine-readable API description. It is generated from the same registry the gateway routes from.
+
+## Headers
+
+No request headers are required.
+
+## Parameters
+
+This endpoint takes no parameters.
+
+## Request examples
+
+**curl**
+
+```bash
+curl -s http://localhost:8080/openapi.json
+```
+
+**Python**
+
+```python
+import requests
+
+resp = requests.get("http://localhost:8080/openapi.json", timeout=60)
+print(resp.status_code, resp.text)
+```
+
+**JavaScript**
+
+```javascript
+const resp = await fetch("http://localhost:8080/openapi.json", { method: "GET" });
+console.log(resp.status, await resp.text());
+```
+
+## Responses
+
+### Success
+
+`200`: OpenAPI 3.1 JSON.
+
+```json
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "DocRoute",
+    "version": "0.1.0"
+  },
+  "paths": {}
+}
+```
+
+### Failure
+
+None beyond the errors in [Errors](../errors.md).
+
+<!-- page: reference/endpoints/health.md -->
+# Health and replica readiness
+
+`GET /healthz`
+
+## HTTP method
+
+`GET`
+
+## Description
+
+Reports, per model and group, how many replicas are ready and whether the group is currently evicted.
+
+## Headers
+
+No request headers are required.
+
+## Parameters
+
+This endpoint takes no parameters.
+
+## Request examples
+
+**curl**
+
+```bash
+curl -s http://localhost:8080/healthz
+```
+
+**Python**
+
+```python
+import requests
+
+resp = requests.get("http://localhost:8080/healthz", timeout=60)
+print(resp.status_code, resp.text)
+```
+
+**JavaScript**
+
+```javascript
+const resp = await fetch("http://localhost:8080/healthz", { method: "GET" });
+console.log(resp.status, await resp.text());
+```
+
+## Responses
+
+### Success
+
+`200`: Readiness per model and group.
+
+```json
+{
+  "status": "ok",
+  "models": {
+    "qwen4-35b-a3b": {
+      "groups": [
+        {
+          "name": "local",
+          "ready_pods": 2,
+          "total_pods": 2,
+          "evicted": false
+        }
+      ]
+    }
+  }
+}
+```
+
+### Failure
+
+None beyond the errors in [Errors](../errors.md).
+
+<!-- page: reference/endpoints/metrics.md -->
+# Prometheus metrics
+
+`GET /metrics`
+
+## HTTP method
+
+`GET`
+
+## Description
+
+Request, fallback, error and prefix-match counters plus per-replica queue depth, in Prometheus text format.
+
+## Headers
+
+No request headers are required.
+
+## Parameters
+
+This endpoint takes no parameters.
+
+## Request examples
+
+**curl**
+
+```bash
+curl -s http://localhost:8080/metrics
+```
+
+**Python**
+
+```python
+import requests
+
+resp = requests.get("http://localhost:8080/metrics", timeout=60)
+print(resp.status_code, resp.text)
+```
+
+**JavaScript**
+
+```javascript
+const resp = await fetch("http://localhost:8080/metrics", { method: "GET" });
+console.log(resp.status, await resp.text());
+```
+
+## Responses
+
+### Success
+
+`200`: Prometheus exposition text.
+
+```text
+# TYPE docroute_requests_total counter
+
+```
+
+### Failure
+
+None beyond the errors in [Errors](../errors.md).

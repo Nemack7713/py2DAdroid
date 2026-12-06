@@ -1,0 +1,677 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "DocRoute",
+    "version": "0.1.0",
+    "description": "Prefix-cache-aware LLM gateway with self-generated docs."
+  },
+  "servers": [
+    {
+      "url": "http://localhost:8080"
+    }
+  ],
+  "paths": {
+    "/v1/chat/completions": {
+      "post": {
+        "operationId": "chat_completions",
+        "summary": "Create a chat completion",
+        "description": "OpenAI-compatible chat completion. The router reads `model` from the body, picks the backend group by priority, then picks a replica inside the group by queue depth, KV-cache utilisation and prompt-prefix match. The response headers say where the request went.",
+        "tags": [
+          "Inference"
+        ],
+        "responses": {
+          "200": {
+            "description": "The completion. Headers: `x-docroute-group`, `x-docroute-pod`, `x-docroute-prefix-match` (matched/total chunks), `x-docroute-attempts`.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "id": "chatcmpl-0123456789ab",
+                  "object": "chat.completion",
+                  "model": "qwen4-35b-a3b",
+                  "choices": [
+                    {
+                      "index": 0,
+                      "message": {
+                        "role": "assistant",
+                        "content": "Hello there, friend, welcome!"
+                      },
+                      "finish_reason": "stop"
+                    }
+                  ],
+                  "usage": {
+                    "prompt_tokens": 24,
+                    "completion_tokens": 9,
+                    "total_tokens": 33,
+                    "cached_tokens": 16
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not valid JSON, `model` or `messages` is missing, a message role is not `system`, `user` or `assistant`, `messages` is empty, or `stream` is `true`.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "code": "invalid_request",
+                    "type": "docroute_error",
+                    "message": "Fix the request body. Streaming is not supported yet: omit `stream` or set it to `false`."
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The `Authorization` header is missing, is not a `Bearer` token, or the key is unknown.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "code": "unauthorized",
+                    "type": "docroute_error",
+                    "message": "Send `Authorization: Bearer <key>` with a key your operator listed in `DOCROUTE_API_KEYS`."
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`model` does not match any configured model.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "code": "model_not_found",
+                    "type": "docroute_error",
+                    "message": "Call `GET /v1/models` and copy an `id` exactly."
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "You exceeded the per-minute limit for this endpoint.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "code": "rate_limited",
+                    "type": "docroute_error",
+                    "message": "Wait for the number of seconds in the `Retry-After` header, then retry."
+                  }
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "A backend rejected the request with a non-retryable status (for example HTTP 401 because the cloud API key environment variable is not set, or HTTP 400 because the prompt exceeds that backend's context window).",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "code": "upstream_error",
+                    "type": "docroute_error",
+                    "message": "Check the message for the backend's status, then fix the operator-side key or the prompt size."
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Every backend group for this model is evicted or has no ready replicas.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "code": "no_capacity",
+                    "type": "docroute_error",
+                    "message": "Retry after the number of seconds in `Retry-After`. Operators: check replica readiness."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "model",
+                  "messages"
+                ],
+                "properties": {
+                  "model": {
+                    "type": "string",
+                    "description": "The model to run. The body field, not the URL, selects the backend pool."
+                  },
+                  "messages": {
+                    "type": "array",
+                    "description": "The conversation. Put stable content (system prompt, shared documents) FIRST and the changing part last: the router matches prompt prefixes to reuse a replica's KV cache."
+                  },
+                  "max_tokens": {
+                    "type": "integer",
+                    "description": "Maximum tokens to generate. Defaults to 256."
+                  },
+                  "temperature": {
+                    "type": "number",
+                    "description": "Sampling temperature, passed through to the backend."
+                  },
+                  "stream": {
+                    "type": "boolean",
+                    "description": "Must be `false` or omitted. Streaming is not supported yet."
+                  }
+                }
+              },
+              "example": {
+                "model": "qwen4-35b-a3b",
+                "messages": [
+                  {
+                    "role": "system",
+                    "content": "You are a concise assistant."
+                  },
+                  {
+                    "role": "user",
+                    "content": "Say hello in five words."
+                  }
+                ],
+                "max_tokens": 64
+              }
+            }
+          }
+        },
+        "x-rate-limit-per-minute": 60
+      }
+    },
+    "/v1/models": {
+      "get": {
+        "operationId": "list_models",
+        "summary": "List models",
+        "description": "Lists every model name you can pass as `model`, with the backend groups behind each, in priority order.",
+        "tags": [
+          "Inference"
+        ],
+        "responses": {
+          "200": {
+            "description": "The model list.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "object": "list",
+                  "data": [
+                    {
+                      "id": "qwen4-35b-a3b",
+                      "object": "model",
+                      "groups": [
+                        "local",
+                        "cloud"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The `Authorization` header is missing, is not a `Bearer` token, or the key is unknown.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "code": "unauthorized",
+                    "type": "docroute_error",
+                    "message": "Send `Authorization: Bearer <key>` with a key your operator listed in `DOCROUTE_API_KEYS`."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/docs/ask": {
+      "post": {
+        "operationId": "docs_ask",
+        "summary": "Ask the documentation",
+        "description": "Answers a question grounded in these docs. The full documentation is sent as a stable prefix of every prompt, so repeated questions reuse a warm KV cache on the replica that holds it.",
+        "tags": [
+          "Docs"
+        ],
+        "responses": {
+          "200": {
+            "description": "The answer and where it was served.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "answer": "It sends one tiny request to every ready replica at startup so the docs prefix is already cached.",
+                  "routing": {
+                    "group": "local",
+                    "pod": "local-0",
+                    "prefix_match": "30/32",
+                    "attempts": 1
+                  },
+                  "usage": {
+                    "prompt_tokens": 24,
+                    "completion_tokens": 9,
+                    "total_tokens": 33,
+                    "cached_tokens": 16
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not valid JSON, `model` or `messages` is missing, a message role is not `system`, `user` or `assistant`, `messages` is empty, or `stream` is `true`.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "code": "invalid_request",
+                    "type": "docroute_error",
+                    "message": "Fix the request body. Streaming is not supported yet: omit `stream` or set it to `false`."
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The `Authorization` header is missing, is not a `Bearer` token, or the key is unknown.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "code": "unauthorized",
+                    "type": "docroute_error",
+                    "message": "Send `Authorization: Bearer <key>` with a key your operator listed in `DOCROUTE_API_KEYS`."
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The gateway has no built documentation site to serve or ground answers on.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "code": "docs_unavailable",
+                    "type": "docroute_error",
+                    "message": "Run `python -m docroute docs build` and restart, or point `docs_dir` at a built site."
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "You exceeded the per-minute limit for this endpoint.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "code": "rate_limited",
+                    "type": "docroute_error",
+                    "message": "Wait for the number of seconds in the `Retry-After` header, then retry."
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Every backend group for this model is evicted or has no ready replicas.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "code": "no_capacity",
+                    "type": "docroute_error",
+                    "message": "Retry after the number of seconds in `Retry-After`. Operators: check replica readiness."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "question"
+                ],
+                "properties": {
+                  "question": {
+                    "type": "string",
+                    "description": "Your question about DocRoute."
+                  },
+                  "model": {
+                    "type": "string",
+                    "description": "Model to answer with. Defaults to the operator's `docs_model`."
+                  }
+                }
+              },
+              "example": {
+                "question": "What does warm_docs do?"
+              }
+            }
+          }
+        },
+        "x-rate-limit-per-minute": 20
+      }
+    },
+    "/v1/routing/explain": {
+      "post": {
+        "operationId": "explain_routing",
+        "summary": "Explain a routing decision",
+        "description": "Scores every replica for a request exactly as `POST /v1/chat/completions` would, but sends nothing to any backend and records nothing in the prefix index.",
+        "tags": [
+          "Operations"
+        ],
+        "responses": {
+          "200": {
+            "description": "Per-group, per-replica scores.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "model": "qwen4-35b-a3b",
+                  "prompt_chunks": 2,
+                  "groups": [
+                    {
+                      "name": "local",
+                      "evicted": false,
+                      "chosen": "local-0",
+                      "pods": [
+                        {
+                          "id": "local-0",
+                          "queue_depth": 0,
+                          "kv_util": 0.0,
+                          "prefix_match_chunks": 0,
+                          "score": 4.0
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not valid JSON, `model` or `messages` is missing, a message role is not `system`, `user` or `assistant`, `messages` is empty, or `stream` is `true`.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "code": "invalid_request",
+                    "type": "docroute_error",
+                    "message": "Fix the request body. Streaming is not supported yet: omit `stream` or set it to `false`."
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The `Authorization` header is missing, is not a `Bearer` token, or the key is unknown.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "code": "unauthorized",
+                    "type": "docroute_error",
+                    "message": "Send `Authorization: Bearer <key>` with a key your operator listed in `DOCROUTE_API_KEYS`."
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`model` does not match any configured model.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "code": "model_not_found",
+                    "type": "docroute_error",
+                    "message": "Call `GET /v1/models` and copy an `id` exactly."
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "You exceeded the per-minute limit for this endpoint.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "code": "rate_limited",
+                    "type": "docroute_error",
+                    "message": "Wait for the number of seconds in the `Retry-After` header, then retry."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "model",
+                  "messages"
+                ],
+                "properties": {
+                  "model": {
+                    "type": "string",
+                    "description": "The model to run. The body field, not the URL, selects the backend pool."
+                  },
+                  "messages": {
+                    "type": "array",
+                    "description": "The conversation. Put stable content (system prompt, shared documents) FIRST and the changing part last: the router matches prompt prefixes to reuse a replica's KV cache."
+                  }
+                }
+              },
+              "example": {
+                "model": "qwen4-35b-a3b",
+                "messages": [
+                  {
+                    "role": "system",
+                    "content": "You are a concise assistant."
+                  },
+                  {
+                    "role": "user",
+                    "content": "Say hello in five words."
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "x-rate-limit-per-minute": 30
+      }
+    },
+    "/llms.txt": {
+      "get": {
+        "operationId": "docs_llms",
+        "summary": "Documentation index for AI agents",
+        "description": "A short markdown index of every documentation page, following the llms.txt convention.",
+        "tags": [
+          "Docs"
+        ],
+        "responses": {
+          "200": {
+            "description": "Markdown index.",
+            "content": {
+              "text/plain": {
+                "example": "# DocRoute\n> ..."
+              }
+            }
+          },
+          "404": {
+            "description": "The gateway has no built documentation site to serve or ground answers on.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "code": "docs_unavailable",
+                    "type": "docroute_error",
+                    "message": "Run `python -m docroute docs build` and restart, or point `docs_dir` at a built site."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/llms-full.txt": {
+      "get": {
+        "operationId": "docs_llms_full",
+        "summary": "Full documentation as one file",
+        "description": "Every documentation page concatenated in a stable order. This exact text is the shared prefix used by `POST /v1/docs/ask`.",
+        "tags": [
+          "Docs"
+        ],
+        "responses": {
+          "200": {
+            "description": "Markdown text.",
+            "content": {
+              "text/plain": {
+                "example": "# DocRoute documentation (full text)\n> ..."
+              }
+            }
+          },
+          "404": {
+            "description": "The gateway has no built documentation site to serve or ground answers on.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "error": {
+                    "code": "docs_unavailable",
+                    "type": "docroute_error",
+                    "message": "Run `python -m docroute docs build` and restart, or point `docs_dir` at a built site."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/openapi.json": {
+      "get": {
+        "operationId": "openapi",
+        "summary": "OpenAPI document",
+        "description": "The machine-readable API description. It is generated from the same registry the gateway routes from.",
+        "tags": [
+          "Docs"
+        ],
+        "responses": {
+          "200": {
+            "description": "OpenAPI 3.1 JSON.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "openapi": "3.1.0",
+                  "info": {
+                    "title": "DocRoute",
+                    "version": "0.1.0"
+                  },
+                  "paths": {}
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/healthz": {
+      "get": {
+        "operationId": "health",
+        "summary": "Health and replica readiness",
+        "description": "Reports, per model and group, how many replicas are ready and whether the group is currently evicted.",
+        "tags": [
+          "Operations"
+        ],
+        "responses": {
+          "200": {
+            "description": "Readiness per model and group.",
+            "content": {
+              "application/json": {
+                "example": {
+                  "status": "ok",
+                  "models": {
+                    "qwen4-35b-a3b": {
+                      "groups": [
+                        {
+                          "name": "local",
+                          "ready_pods": 2,
+                          "total_pods": 2,
+                          "evicted": false
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/metrics": {
+      "get": {
+        "operationId": "metrics",
+        "summary": "Prometheus metrics",
+        "description": "Request, fallback, error and prefix-match counters plus per-replica queue depth, in Prometheus text format.",
+        "tags": [
+          "Operations"
+        ],
+        "responses": {
+          "200": {
+            "description": "Prometheus exposition text.",
+            "content": {
+              "text/plain": {
+                "example": "# TYPE docroute_requests_total counter\n"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    }
+  }
+}
