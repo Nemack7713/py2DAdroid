@@ -75,11 +75,11 @@ jobs:
 
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install \
             "platform-tools" \
-            "platforms;android-37"
+            "platforms;android-36"
 
-          test -f "$SDK_ROOT/platforms/android-37/android.jar"
+          test -f "$SDK_ROOT/platforms/android-36/android.jar"
 
-          echo "ANDROID_PLATFORM_37=PASS"
+          echo "ANDROID_PLATFORM_36=PASS"
           echo "SDK_PROVISIONING=PASS"
 
       - name: Setup Gradle

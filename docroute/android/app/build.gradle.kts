@@ -11,7 +11,7 @@ val repoRoot = rootDir.parentFile
 
 android {
     namespace = "dev.docroute.app"
-    compileSdk = 37                       // AGP 9.2 supports up to API 37.0
+    compileSdk = 36                       // AGP 9.2 supports up to API 37.0
     defaultConfig {
         applicationId = "dev.docroute.app"
         minSdk = 26
