@@ -14,6 +14,7 @@ class HfClientTest {
 
     @Test fun pinReadsSizeAndChecksumFromHeadersWithoutDownloading() = runTest {
         MockWebServer().use { srv ->
+            srv.start()
             srv.enqueue(MockResponse.Builder().code(302).addHeader("Location", "https://cdn.invalid/x")
                 .addHeader("X-Linked-Size", "2740000000").addHeader("X-Linked-ETag", "\"$sha\"").build())
             val r = HfClient().pin(model(srv.url("/f").toString()), "tok")
@@ -25,6 +26,7 @@ class HfClientTest {
 
     @Test fun tokenIsNotSentToOtherHosts() = runTest {
         MockWebServer().use { srv ->
+            srv.start()
             srv.enqueue(MockResponse.Builder().code(200).build())
             HfClient().pin(model(srv.url("/f").toString()), "secret-token")
             assertNull(srv.takeRequest().headers["Authorization"])
@@ -33,6 +35,7 @@ class HfClientTest {
 
     @Test fun deniedNotFoundAndMissingHeaders() = runTest {
         MockWebServer().use { srv ->
+            srv.start()
             srv.enqueue(MockResponse.Builder().code(401).build())
             srv.enqueue(MockResponse.Builder().code(404).build())
             srv.enqueue(MockResponse.Builder().code(200).build())

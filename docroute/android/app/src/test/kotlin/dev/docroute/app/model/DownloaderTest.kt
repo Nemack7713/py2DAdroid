@@ -22,6 +22,7 @@ class DownloaderTest {
 
     @Test fun resumesFromPartWithRange() = runTest {
         MockWebServer().use { srv ->
+            srv.start()
             srv.enqueue(MockResponse.Builder().code(206).body(Buffer().write(data, 4000, 6000)).build())
             val dest = File(tmp.root, "m.gguf")
             File(tmp.root, "m.gguf.part").writeBytes(data.copyOfRange(0, 4000))
@@ -34,6 +35,7 @@ class DownloaderTest {
 
     @Test fun badChecksumDiscardsPartAndIsNotRetryable() = runTest {
         MockWebServer().use { srv ->
+            srv.start()
             srv.enqueue(MockResponse.Builder().code(200).body(Buffer().write(ByteArray(10_000) { 7 })).build())
             val dest = File(tmp.root, "m.gguf")
             val r = dl.download(srv.url("/m").toString(), dest, data.size.toLong(), sha)
@@ -44,6 +46,7 @@ class DownloaderTest {
 
     @Test fun serverIgnoringRangeRestartsCleanly() = runTest {
         MockWebServer().use { srv ->
+            srv.start()
             srv.enqueue(MockResponse.Builder().code(200).body(Buffer().write(data)).build())
             File(tmp.root, "m.gguf.part").writeBytes(data.copyOfRange(0, 3000))
             val r = dl.download(srv.url("/m").toString(), File(tmp.root, "m.gguf"), data.size.toLong(), sha)
@@ -53,6 +56,7 @@ class DownloaderTest {
 
     @Test fun serverErrorIsRetryable_notFoundIsNot() = runTest {
         MockWebServer().use { srv ->
+            srv.start()
             srv.enqueue(MockResponse.Builder().code(503).build()); srv.enqueue(MockResponse.Builder().code(404).build())
             val a = dl.download(srv.url("/a").toString(), File(tmp.root, "a"), 10, sha)
             val b = dl.download(srv.url("/b").toString(), File(tmp.root, "b"), 10, sha)
